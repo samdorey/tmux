@@ -18,7 +18,10 @@
 
 #include <sys/types.h>
 
+#include <stdlib.h>
+
 #include "tmux.h"
+#include "remote.h"
 
 /*
  * Destroy session, detaching all clients attached to it and destroying any
@@ -42,6 +45,25 @@ const struct cmd_entry cmd_kill_session_entry = {
 	.exec = cmd_kill_session_exec
 };
 
+/* Kill a session, on the remote if it is a remote one. */
+static int
+cmd_kill_session_kill(struct cmdq_item *item, struct session *s)
+{
+	char	*cause;
+
+	switch (remote_kill_session(s, &cause)) {
+	case -1:
+		cmdq_error(item, "%s", cause);
+		free(cause);
+		return (-1);
+	case 0:
+		server_destroy_session(s);
+		session_destroy(s, 1, __func__);
+		break;
+	}
+	return (0);
+}
+
 static enum cmd_retval
 cmd_kill_session_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -49,6 +71,7 @@ cmd_kill_session_exec(struct cmd *self, struct cmdq_item *item)
 	struct cmd_find_state	*target = cmdq_get_target(item);
 	struct session		*s = target->s, *sloop, *stmp;
 	struct winlink		*wl;
+	enum cmd_retval		 retval = CMD_RETURN_NORMAL;
 
 	if (args_has(args, 'C')) {
 		RB_FOREACH(wl, winlinks, &s->windows) {
@@ -58,14 +81,11 @@ cmd_kill_session_exec(struct cmd *self, struct cmdq_item *item)
 		server_redraw_session(s);
 	} else if (args_has(args, 'a')) {
 		RB_FOREACH_SAFE(sloop, sessions, &sessions, stmp) {
-			if (sloop != s) {
-				server_destroy_session(sloop);
-				session_destroy(sloop, 1, __func__);
-			}
+			if (sloop != s &&
+			    cmd_kill_session_kill(item, sloop) != 0)
+				retval = CMD_RETURN_ERROR;
 		}
-	} else {
-		server_destroy_session(s);
-		session_destroy(s, 1, __func__);
-	}
-	return (CMD_RETURN_NORMAL);
+	} else if (cmd_kill_session_kill(item, s) != 0)
+		retval = CMD_RETURN_ERROR;
+	return (retval);
 }

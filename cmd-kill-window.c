@@ -18,7 +18,10 @@
 
 #include <sys/types.h>
 
+#include <stdlib.h>
+
 #include "tmux.h"
+#include "remote.h"
 
 /*
  * Destroy window.
@@ -52,6 +55,24 @@ const struct cmd_entry cmd_unlink_window_entry = {
 	.exec = cmd_kill_window_exec
 };
 
+/* Kill a window, on the remote if it is a remote one. */
+static int
+cmd_kill_window_kill(struct cmdq_item *item, struct window *w, int renumber)
+{
+	char	*cause;
+
+	switch (remote_kill_window(w, &cause)) {
+	case -1:
+		cmdq_error(item, "%s", cause);
+		free(cause);
+		return (-1);
+	case 0:
+		server_kill_window(w, renumber);
+		break;
+	}
+	return (0);
+}
+
 static enum cmd_retval
 cmd_kill_window_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -77,11 +98,20 @@ cmd_kill_window_exec(struct cmd *self, struct cmdq_item *item)
 		    RB_NEXT(winlinks, &s->windows, wl) == NULL)
 			return (CMD_RETURN_NORMAL);
 
+		/* Remote windows are closed later, when the remote says so. */
+		RB_FOREACH(loop, winlinks, &s->windows) {
+			if (loop->window != wl->window &&
+			    loop->window->remote != NULL &&
+			    cmd_kill_window_kill(item, loop->window, 0) != 0)
+				return (CMD_RETURN_ERROR);
+		}
+
 		/* Kill all windows except the current one. */
 		do {
 			found = 0;
 			RB_FOREACH(loop, winlinks, &s->windows) {
-				if (loop->window != wl->window) {
+				if (loop->window != wl->window &&
+				    loop->window->remote == NULL) {
 					server_kill_window(loop->window, 0);
 					found++;
 					break;
@@ -98,13 +128,15 @@ cmd_kill_window_exec(struct cmd *self, struct cmdq_item *item)
 			if (loop->window == wl->window)
 				found++;
 		}
-		if (found > 1)
-			server_kill_window(wl->window, 0);
+		if (found > 1 &&
+		    cmd_kill_window_kill(item, wl->window, 0) != 0)
+			return (CMD_RETURN_ERROR);
 
 		server_renumber_all();
 		return (CMD_RETURN_NORMAL);
 	}
 
-	server_kill_window(wl->window, 1);
+	if (cmd_kill_window_kill(item, wl->window, 1) != 0)
+		return (CMD_RETURN_ERROR);
 	return (CMD_RETURN_NORMAL);
 }

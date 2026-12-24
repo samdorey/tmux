@@ -88,7 +88,7 @@ os._exit(p.wait())
     lc=lambda s,n=5: '\n'.join('    '+x for x in s.L('capture-pane','-p','-t','=h/0:').split('\n')[:n])
     rc=lambda s,n=5: '\n'.join('    '+x for x in s.R('capture-pane','-p','-t','=0:').split('\n')[:n])
 
-CASES = 'query keys paste seed names refresh sync split many drop flap onedrop gone auth remove kill empty syncpanes'.split()
+CASES = 'query keys paste seed names refresh sync split many drop flap onedrop gone auth remove kill killall empty syncpanes'.split()
 
 if len(sys.argv) == 1:
     # each case has its own servers so they can run together
@@ -205,9 +205,23 @@ try:
         p=e.R('display','-p','-t','=0:0.1','#{pane_id}'); e.L('kill-pane','-t','=h/0:0.1'); ck('kill-pane kills the right remote pane',until(lambda:np()==3) and p not in e.R('list-panes','-t','=0:0','-F','#{pane_id}').split('\n')); ck('and closes here',until(lambda:same('0')))
         e.L('kill-pane','-a','-t','=h/0:0.0'); ck('kill-pane -a',until(lambda:np()==1 and same('0')))
         e.L('kill-pane','-t','=h/0:two'); ck('killing the only pane closes the window',until(lambda:'two' not in rw() and 'two' not in lw()),(rw(),lw()))
-        e.L('kill-window','-t','=h/0:three'); e.wait(.7); ck('kill-window leaves the remote alone','three' in rw(),rw()); ck('but closes here','three' not in lw(),lw())
+        e.L('kill-window','-t','=h/0:three'); e.wait(.7); ck('kill-window kills it on the remote and here','three' not in rw() and 'three' not in lw(),(rw(),lw()))
         e.L('new-window','-t','=base:'); e.L('kill-pane','-t','=base:1'); ck('local panes unaffected',len(e.L('list-windows','-t','=base').split('\n'))==1)
         os.rename(e.d+'/bin/ssh',e.d+'/bin/x'); e.drop(); until(lambda:'reconnecting' in e.L('remote-list')); ck('refused offline','not connected' in e.L('kill-pane','-t','=h/0:0')); ck('pane kept','h/0' in LS())
+    if k=='killall':
+        e.rnew('cat')
+        for x in 'bcde': e.R('new-session','-d','-s',x,'cat')
+        for x in ('w1','w2','w3','w4'): e.R('new-window','-t','0:','-n',x,'cat')
+        e.up(); e.attach('=h/0'); RS=lambda:e.R('ls','-F','#S').split('\n'); e.L('new-session','-d','-s','loc')
+        e.L('kill-session','-t','=h/b'); ck('kill-session',until(lambda:'b' not in RS() and 'h/b' not in LS()),(RS(),LS()))
+        e.L('select-window','-t','=h/0:w4'); e.L('choose-tree','-w','-t','=h/0:'); e.wait(.6); os.write(e.fd,b'x'); e.wait(.4); os.write(e.fd,b'y'); ck('kill in tree view',until(lambda:'w4' not in rw() and 'w4' not in lw()),(rw(),lw())); os.write(e.fd,b'q')
+        e.L('link-window','-s','=h/0:w3','-t','=loc:9'); e.L('kill-window','-t','=h/0:w3'); ck('window linked elsewhere closes there too',until(lambda:'w3' not in e.L('list-windows','-a')+e.R('list-windows','-a')))
+        e.L('kill-window','-a','-t','=h/0:w1'); ck('kill-window -a',until(lambda:rw()==['w1']==lw()),(rw(),lw()))
+        os.rename(e.d+'/bin/ssh',e.d+'/bin/x'); e.drop(); until(lambda:'reconnecting' in e.L('remote-list')); ck('window kill refused offline','not connected' in e.L('kill-window','-t','=h/0:w1')); ck('session kill refused offline','not connected' in e.L('kill-session','-t','=h/c'))
+        os.rename(e.d+'/bin/x',e.d+'/bin/ssh'); until(lambda:'ready' in e.L('remote-list'),14); e.wait(1.5); ck('nothing lost',sorted(RS())==['0','c','d','e'],RS())
+        e.L('kill-session','-a','-t','=base'); ck('kill-session -a',until(lambda:LS()==['base'] and '0' not in RS() and 'c' not in RS()),(LS(),RS()))
+        e.R('new-session','-d','-s','keep','cat'); e.L('remote-remove','h'); e.L('remote-add','h'); until(lambda:'h/keep' in LS()); e.L('remote-remove','h'); e.wait(.5); ck('remote-remove leaves the remote running',RS()==['keep'] and LS()==['base'],(RS(),LS()))
+        e.L('remote-add','h'); until(lambda:'h/keep' in LS()); e.L('kill-server'); e.wait(.8); ck('local kill-server leaves the remote running',RS()==['keep'],RS()); e.L('new-session','-d','-s','base')
     if k=='empty':
         e.L('new-session','-d','-s','base'); e.L('remote-add','h','host','it\'s'); ck('named session created on an empty remote',until(lambda:"h/it's" in LS()),LS()); e.wait(1); ck('only that one',e.R('ls','-F','#S')=="it's",e.R('ls'))
     if k=='syncpanes':

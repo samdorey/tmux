@@ -1220,7 +1220,9 @@ remote_sync_cb(struct cmdq_item *item, void *data)
 	char			*name = data, *cmd;
 	struct remote_host	*rh = remote_find(name);
 	struct remote_session	*rs;
+	struct remote_window	*rw;
 	struct session		*s, *s1;
+	struct window		*w;
 
 	free(name);
 	if (rh == NULL || rh->state != REMOTE_READY || !rh->discovering)
@@ -1238,6 +1240,27 @@ remote_sync_cb(struct cmdq_item *item, void *data)
 		if (rs == NULL)
 			remote_destroy_session(s);
 	}
+
+	/* Windows which have gone may still be linked into local sessions. */
+	do {
+		RB_FOREACH(w, windows, &windows) {
+			if (w->remote != rh || w->remote_window == UINT_MAX ||
+			    TAILQ_EMPTY(&w->winlinks))
+				continue;
+			TAILQ_FOREACH(rs, &rh->sessions, entry) {
+				TAILQ_FOREACH(rw, &rs->windows, entry) {
+					if (rw->id == w->remote_window)
+						break;
+				}
+				if (rw != NULL)
+					break;
+			}
+			if (rs == NULL) {
+				server_kill_window(w, 1);
+				break;
+			}
+		}
+	} while (w != NULL);
 	recalculate_sizes();
 
 	/* Each session needs its own connection to stream output. */
@@ -1741,28 +1764,52 @@ remote_spawn_pane(struct spawn_context *sc, struct window_pane *wp,
 }
 
 /*
- * The user is killing a pane, so kill it on the remote. It is then closed here
- * when the remote says it has gone. Returns 1 if this has been done, 0 if the
- * pane should be killed locally or -1 on error.
- *
- * This is only for kill-pane: killing a window or session leaves the remote
- * alone.
+ * The user is killing a pane, window or session, so kill it on the remote. It
+ * is then closed here when the remote says it has gone. These return 1 if this
+ * has been done, 0 if it should be killed locally or -1 on error.
  */
-int
-remote_kill_pane(struct window_pane *wp, char **cause)
+static int
+remote_kill(struct remote_host *rh, const char *cmd, char type, u_int id,
+    char **cause)
 {
 	struct remote_conn	*rc;
 
-	if (wp->remote == NULL || wp->remote_pane == UINT_MAX)
+	if (rh == NULL || id == UINT_MAX)
 		return (0);
-	if ((rc = remote_primary(wp->remote)) == NULL) {
-		xasprintf(cause, "%s is not connected", wp->remote->name);
+	if ((rc = remote_primary(rh)) == NULL) {
+		xasprintf(cause, "%s is not connected", rh->name);
 		return (-1);
 	}
-	remote_send(rc, REPLY_IGNORE, 0, "kill-pane -t %%%u", wp->remote_pane);
+	remote_send(rc, REPLY_IGNORE, 0, "%s -t '%c%u'", cmd, type, id);
+	return (1);
+}
+
+int
+remote_kill_pane(struct window_pane *wp, char **cause)
+{
+	int	result;
+
+	result = remote_kill(wp->remote, "kill-pane", '%', wp->remote_pane,
+	    cause);
 
 	/* If moved out of its window, layout changes won't remove it. */
-	return (wp->window->remote == wp->remote);
+	if (result == 1 && wp->window->remote != wp->remote)
+		return (0);
+	return (result);
+}
+
+int
+remote_kill_window(struct window *w, char **cause)
+{
+	return (remote_kill(w->remote, "kill-window", '@', w->remote_window,
+	    cause));
+}
+
+int
+remote_kill_session(struct session *s, char **cause)
+{
+	return (remote_kill(s->remote, "kill-session", '$', s->remote_id,
+	    cause));
 }
 
 /*

@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "tmux.h"
+#include "remote.h"
 
 static struct screen	*window_tree_init(struct window_mode_entry *,
 			     struct cmd_find_state *, struct args *);
@@ -1095,12 +1096,14 @@ window_tree_command_free(void *modedata)
 
 static void
 window_tree_kill_each(__unused void *modedata, void *itemdata,
-    __unused struct client *c, __unused key_code key)
+    struct client *c, __unused key_code key)
 {
 	struct window_tree_itemdata	*item = itemdata;
 	struct session			*s;
 	struct winlink			*wl;
 	struct window_pane		*wp;
+	char				*cause;
+	int				 killed = 0;
 
 	window_tree_pull_item(item, &s, &wl, &wp);
 
@@ -1108,19 +1111,32 @@ window_tree_kill_each(__unused void *modedata, void *itemdata,
 	case WINDOW_TREE_NONE:
 		break;
 	case WINDOW_TREE_SESSION:
-		if (s != NULL) {
+		if (s == NULL)
+			break;
+		killed = remote_kill_session(s, &cause);
+		if (killed == 0) {
 			server_destroy_session(s);
 			session_destroy(s, 1, __func__);
 		}
 		break;
 	case WINDOW_TREE_WINDOW:
-		if (wl != NULL)
+		if (wl == NULL)
+			break;
+		killed = remote_kill_window(wl->window, &cause);
+		if (killed == 0)
 			server_kill_window(wl->window, 0);
 		break;
 	case WINDOW_TREE_PANE:
-		if (wp != NULL)
+		if (wp == NULL)
+			break;
+		killed = remote_kill_pane(wp, &cause);
+		if (killed == 0)
 			server_kill_pane(wp);
 		break;
+	}
+	if (killed == -1) {
+		status_message_set(c, -1, 1, 0, 0, "%s", cause);
+		free(cause);
 	}
 }
 

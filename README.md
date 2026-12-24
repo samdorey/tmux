@@ -96,9 +96,10 @@ In daily use; see [Releases](https://github.com/samdorey/tmux/releases) for
 versions and changes. Built on tmux `next-3.7`; tested against remotes running
 tmux `3.5a` and `3.8a`.
 
-Killing a pane (`prefix + x`) kills it on the remote too. Killing a window
-(`prefix + &`) or session only removes the local copy: the remote keeps running
-and it returns at the next sync.
+Kill means kill: killing a pane (`prefix + x`), window (`prefix + &`) or session
+kills it on the remote too, and is refused while disconnected. To stop viewing a
+host but leave it running, use `remote-remove`; killing the local tmux server
+also leaves remotes running.
 
 Known rough edges: resizing a pane by hand is not sent to the remote. Pane
 titles show the local host.

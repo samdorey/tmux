@@ -149,6 +149,8 @@ void			 remote_paste_block(struct window_pane *, const u_char *,
 int			 remote_spawn_pane(struct spawn_context *,
 			     struct window_pane *, struct winsize *, char **);
 int			 remote_kill_pane(struct window_pane *, char **);
+int			 remote_kill_window(struct window *, char **);
+int			 remote_kill_session(struct session *, char **);
 void			 remote_window_resize(struct window *, u_int, u_int);
 
 #endif /* REMOTE_H */
