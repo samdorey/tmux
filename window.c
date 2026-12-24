@@ -352,6 +352,7 @@ window_destroy(struct window *w)
 	if (w->saved_layout_root != NULL)
 		layout_free_cell(w->saved_layout_root);
 	free(w->old_layout);
+	free(w->remote_layout);
 
 	window_destroy_panes(w);
 
@@ -983,6 +984,8 @@ window_pane_create(struct window *w, u_int sx, u_int sy, u_int hlimit)
 	wp->sy = sy;
 
 	wp->pipe_fd = -1;
+	wp->remote_tty = -1;
+	wp->remote_pane = UINT_MAX;
 
 	wp->control_bg = -1;
 	wp->control_fg = -1;
@@ -1049,6 +1052,8 @@ window_pane_destroy(struct window_pane *wp)
 	options_free(wp->options);
 	if (wp->remote_paste != NULL)
 		evbuffer_free(wp->remote_paste);
+	if (wp->remote_tty != -1)
+		close(wp->remote_tty);
 	free((void *)wp->cwd);
 	free(wp->shell);
 	cmd_free_argv(wp->argc, wp->argv);
@@ -1070,7 +1075,7 @@ window_pane_read_callback(__unused struct bufferevent *bufev, void *data)
 
 	/*
 	 * A proxy pane's content comes only from the remote. Anything read
-	 * from the placeholder's pty is echo, so never let it on screen.
+	 * from its pty is echo, so never let it on screen.
 	 */
 	if (wp->flags & PANE_REMOTE) {
 		evbuffer_drain(evb, size);
@@ -1243,7 +1248,10 @@ window_pane_copy_paste(struct window_pane *wp, char *buf, size_t len)
 		    window_pane_visible(loop) &&
 		    options_get_number(loop->options, "synchronize-panes")) {
 			log_debug("%s: %.*s", __func__, (int)len, buf);
-			bufferevent_write(loop->event, buf, len);
+			if (loop->flags & PANE_REMOTE)
+				remote_paste_input(loop, buf, len);
+			else
+				bufferevent_write(loop->event, buf, len);
 		}
 	}
 }
@@ -1259,8 +1267,12 @@ window_pane_copy_key(struct window_pane *wp, key_code key)
 		    loop->fd != -1 &&
 		    (~loop->flags & PANE_INPUTOFF) &&
 		    window_pane_visible(loop) &&
-		    options_get_number(loop->options, "synchronize-panes"))
-			input_key_pane(loop, key, NULL);
+		    options_get_number(loop->options, "synchronize-panes")) {
+			if (loop->flags & PANE_REMOTE)
+				remote_send_key(loop, key, NULL);
+			else
+				input_key_pane(loop, key, NULL);
+		}
 	}
 }
 
@@ -1275,7 +1287,7 @@ window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
 
 	/*
 	 * Remote proxy pane: route pasted content to the remote instead of
-	 * the local placeholder process. The paste marker keys themselves are
+	 * the local pty. The paste marker keys themselves are
 	 * handled in remote_send_key(); their raw bytes must not be added to
 	 * the content.
 	 */
@@ -1318,10 +1330,7 @@ window_pane_key(struct window_pane *wp, struct client *c, struct session *s,
 
 	if (wp->flags & PANE_REMOTE) {
 		remote_send_key(wp, key, m);
-		return (0);
-	}
-
-	if (input_key_pane(wp, key, m) != 0)
+	} else if (input_key_pane(wp, key, m) != 0)
 		return (-1);
 
 	if (KEYC_IS_MOUSE(key))

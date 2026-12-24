@@ -1340,7 +1340,8 @@ struct window_pane {
 	/* Remote proxy pane fields (PANE_REMOTE). */
 	struct evbuffer	*remote_paste;	/* pasted content being buffered */
 	struct remote_host *remote;	/* owning remote host */
-	u_int		 remote_pane;	/* remote pane ID (%<id>) */
+	u_int		 remote_pane;	/* remote %id, or UINT_MAX */
+	int		 remote_tty;	/* our end of the pty */
 
 	TAILQ_ENTRY(window_pane) entry;  /* link in list of all panes */
 	TAILQ_ENTRY(window_pane) sentry; /* link in list of last visited */
@@ -1406,7 +1407,9 @@ struct window {
 	/* Remote proxy window (NULL if local). */
 	struct remote_host	*remote;
 	u_int			 remote_window;		/* remote @id, or UINT_MAX */
-	u_int			 remote_sx;		/* last size sent to remote */
+	u_int			 remote_session;	/* remote $id streaming it */
+	char			*remote_layout;		/* last layout applied */
+	u_int			 remote_sx;		/* size wanted on remote */
 	u_int			 remote_sy;
 
 	RB_ENTRY(window)	 entry;
@@ -1544,6 +1547,7 @@ struct session {
 
 	/* Remote session fields (NULL if local). */
 	struct remote_host *remote;
+	u_int		 remote_id;	/* remote $id */
 	char		*remote_session;	/* name on the remote */
 
 	TAILQ_ENTRY(session) gentry;

@@ -114,11 +114,17 @@ cmd_remote_add_exec(struct cmd *self, struct cmdq_item *item)
 	if (ssh_target == NULL)
 		ssh_target = name;
 
+	if (*ssh_target == '-') {
+		cmdq_error(item, "bad ssh target: %s", ssh_target);
+		return (CMD_RETURN_ERROR);
+	}
+
 	rh = remote_find(name);
 	if (rh != NULL) {
 		/* Already exists — reconnect if disconnected/failed. */
 		if (rh->state == REMOTE_READY ||
-		    rh->state == REMOTE_CONNECTING) {
+		    (rh->state == REMOTE_CONNECTING &&
+		    !TAILQ_EMPTY(&rh->conns))) {
 			cmdq_error(item, "remote already connected: %s", name);
 			return (CMD_RETURN_ERROR);
 		}
@@ -171,6 +177,9 @@ cmd_remote_list_exec(__unused struct cmd *self, struct cmdq_item *item)
 		case REMOTE_READY:
 			state = "ready";
 			break;
+		case REMOTE_RETRYING:
+			state = "reconnecting";
+			break;
 		case REMOTE_FAILED:
 			state = "failed";
 			break;
@@ -188,6 +197,25 @@ cmd_remote_list_exec(__unused struct cmd *self, struct cmdq_item *item)
 	return (CMD_RETURN_NORMAL);
 }
 
+static void
+cmd_remote_refresh_one(struct remote_host *rh, struct cmdq_item *item)
+{
+	switch (rh->state) {
+	case REMOTE_DISCONNECTED:
+	case REMOTE_FAILED:
+	case REMOTE_RETRYING:
+		remote_connect(rh, item);
+		break;
+	case REMOTE_CONNECTING:
+		/* Called from auth window; start control mode. */
+		remote_connect_control(rh);
+		break;
+	case REMOTE_READY:
+		remote_refresh(rh);
+		break;
+	}
+}
+
 static enum cmd_retval
 cmd_remote_refresh_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -202,34 +230,10 @@ cmd_remote_refresh_exec(struct cmd *self, struct cmdq_item *item)
 			cmdq_error(item, "remote not found: %s", name);
 			return (CMD_RETURN_ERROR);
 		}
-		switch (rh->state) {
-		case REMOTE_DISCONNECTED:
-		case REMOTE_FAILED:
-			remote_connect(rh, item);
-			break;
-		case REMOTE_CONNECTING:
-			/* Called from auth window; start control mode. */
-			remote_connect_control(rh);
-			break;
-		case REMOTE_READY:
-			remote_refresh(rh);
-			break;
-		}
+		cmd_remote_refresh_one(rh, item);
 	} else {
-		TAILQ_FOREACH(rh, &remote_hosts, entry) {
-			switch (rh->state) {
-			case REMOTE_DISCONNECTED:
-			case REMOTE_FAILED:
-				remote_connect(rh, item);
-				break;
-			case REMOTE_CONNECTING:
-				remote_connect_control(rh);
-				break;
-			case REMOTE_READY:
-				remote_refresh(rh);
-				break;
-			}
-		}
+		TAILQ_FOREACH(rh, &remote_hosts, entry)
+			cmd_remote_refresh_one(rh, item);
 	}
 	return (CMD_RETURN_NORMAL);
 }

@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "tmux.h"
+#include "remote.h"
 
 /*
  * Paste paste buffer if present.
@@ -42,6 +43,27 @@ const struct cmd_entry cmd_paste_buffer_entry = {
 	.flags = CMD_AFTERHOOK,
 	.exec = cmd_paste_buffer_exec
 };
+
+/* Paste into a remote pane, which must be done by the remote tmux. */
+static void
+cmd_paste_buffer_remote(struct window_pane *wp, const char *buf, size_t len,
+    const char *sepstr, int bracket)
+{
+	struct evbuffer	*evb;
+	size_t		 i;
+
+	if ((evb = evbuffer_new()) == NULL)
+		fatalx("out of memory");
+	for (i = 0; i < len; i++) {
+		if (buf[i] == '\n')
+			evbuffer_add(evb, sepstr, strlen(sepstr));
+		else
+			evbuffer_add(evb, buf + i, 1);
+	}
+	remote_paste_block(wp, EVBUFFER_DATA(evb), EVBUFFER_LENGTH(evb),
+	    bracket);
+	evbuffer_free(evb);
+}
 
 static void
 cmd_paste_buffer_paste(struct window_pane *wp, const char *buf, size_t len)
@@ -94,6 +116,13 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 		}
 		seplen = strlen(sepstr);
 
+		if (wp->flags & PANE_REMOTE) {
+			bufdata = paste_buffer_data(pb, &bufsize);
+			cmd_paste_buffer_remote(wp, bufdata, bufsize, sepstr,
+			    bracket);
+			goto done;
+		}
+
 		if (bracket && (wp->screen->mode & MODE_BRACKETPASTE))
 			bufferevent_write(wp->event, "\033[200~", 6);
 
@@ -125,6 +154,7 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 			bufferevent_write(wp->event, "\033[201~", 6);
 	}
 
+done:
 	if (pb != NULL && args_has(args, 'd'))
 		paste_free(pb);
 

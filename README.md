@@ -55,30 +55,51 @@ The remote's sessions now appear locally as `myhost/<session>`. Press
 
 - **All sessions stream**, not just one — a control‑mode connection per remote
   session, multiplexed over a single shared SSH connection.
+- **Reconnects by itself** — if the link drops (sleep, Wi-Fi change) the remote
+  keeps running, the local sessions stay where they are with a red status line,
+  and they catch up when the connection returns.
+- **Stock tmux on the remote** — nothing to install there.
 - **Multi-pane windows** mirrored with the remote's exact geometry.
 - **Live everything** — output, keystrokes, mouse, and UTF‑8 input.
 - **Size sync** — resize your terminal and the remote window follows; panes
   reflow 1:1.
-- **Splits, new windows, and `Ctrl-D` close** propagate both directions —
-  splitting the right pane in the right direction.
+- **Splits, new windows, and `Ctrl-D` close** propagate both directions, and
+  sessions, windows and names changed by another client on the remote show up
+  locally.
+- **Scrollback** — the last 1000 lines of each pane are fetched on mounting.
 - Mounting an **empty/fresh remote** bootstraps a session for you.
 
 ## How it works
 
 Each remote session is driven by a `tmux -C` (control mode) client over SSH.
-Local "proxy" panes run a placeholder process; their on‑screen content is fed
-from the remote's `%output`, and your keystrokes are sent back with
-`send-keys`. The remote's `window_layout` is the source of truth for pane
-geometry and identity, and `%layout-change` notifications keep everything in
-sync as you split, resize, and close.
+Local "proxy" panes have no process: their on‑screen content is fed from the
+remote's `%output`, and your keystrokes are sent back with `send-keys`. The
+remote's `window_layout` is the source of truth for pane geometry and identity,
+and control mode notifications keep everything in sync.
+
+While a connection is down, input is refused rather than queued. Retries back
+off to every 30 seconds and stop if SSH wants a password or refuses the key; use
+`remote-refresh` to retry at once or to sign in again. The session option
+`@remote_state` is `connected` or `disconnected`, for use in formats.
+
+Names and layouts sent by the remote are treated as untrusted data and never
+become part of a local command.
+
+## Tests
+
+`regress/remote-mount.sh` runs end-to-end tests using a second local tmux as the
+remote, so no SSH server is needed. Set `REMOTE_TMUX` to choose its version.
 
 ## Status
 
-**v0.1.0** — working and in daily use; see
-[Releases](https://github.com/samdorey/tmux/releases). Known rough edges: split
-*ratios* snap to the remote's 50/50 default, and pane *titles* show the local
-host (window names are correct). Built on tmux `next-3.7`; tested against a
-Linux remote running tmux `3.5a`.
+In daily use; see [Releases](https://github.com/samdorey/tmux/releases) for
+versions and changes. Built on tmux `next-3.7`; tested against remotes running
+tmux `3.5a` and `3.8a`.
+
+Known rough edges: killing a pane or window locally (`prefix + x`, `prefix + &`)
+only removes the local copy, which returns at the next sync — exit the program
+to close it for good. Resizing a pane by hand is not sent to the remote. Pane
+titles show the local host.
 
 ---
 

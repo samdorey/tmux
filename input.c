@@ -1142,7 +1142,7 @@ input_send_reply(struct input_ctx *ictx, const char *reply)
 {
 	/*
 	 * The remote tmux has already answered queries from a proxied
-	 * application. A reply here would only reach the local placeholder.
+	 * application. A reply here would go nowhere useful.
 	 */
 	if (ictx->wp != NULL && (ictx->wp->flags & PANE_REMOTE))
 		return;

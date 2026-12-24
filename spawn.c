@@ -373,17 +373,9 @@ spawn_pane(struct spawn_context *sc, char **cause)
 		goto complete;
 	}
 
-	/*
-	 * If this is a remote session, fork a placeholder process and
-	 * set up the pane as a remote proxy. All I/O will go through
-	 * the control mode connection instead of the child process.
-	 */
+	/* A pane in a remote session shows a remote pane, it has no process. */
 	if (s->remote != NULL && (~sc->flags & SPAWN_NOTREMOTE)) {
-		new_wp->pid = fdforkpty(ptm_fd, &new_wp->fd, new_wp->tty,
-		    NULL, &ws);
-		if (new_wp->pid == -1) {
-			xasprintf(cause, "fork failed: %s", strerror(errno));
-			new_wp->fd = -1;
+		if (remote_spawn_pane(sc, new_wp, &ws, cause) != 0) {
 			if (~sc->flags & SPAWN_RESPAWN) {
 				server_client_remove_pane(new_wp);
 				layout_close_pane(new_wp);
@@ -393,54 +385,6 @@ spawn_pane(struct spawn_context *sc, char **cause)
 			environ_free(child);
 			return (NULL);
 		}
-		if (new_wp->pid == 0) {
-			/* Child: placeholder that blocks forever. */
-			closefrom(STDERR_FILENO + 1);
-			execl("/bin/sh", "sh", "-c",
-			    "exec cat > /dev/null", (char *)NULL);
-			_exit(1);
-		}
-		/* Parent: mark as remote proxy. */
-		new_wp->flags |= PANE_REMOTE;
-		new_wp->remote = s->remote;
-		new_wp->remote_pane = UINT_MAX; /* unmapped, set on first %output */
-		log_debug("spawn: remote proxy pane %%%u for %s",
-		    new_wp->id, s->remote->name);
-
-		/*
-		 * If we are mirroring the remote tree (creating placeholder
-		 * panes to match a remote layout), do not ask the remote to
-		 * create anything -- the mapping is filled in afterwards.
-		 *
-		 * Otherwise this is user-initiated: a split of an already
-		 * mapped window splits the same window on the remote; a brand
-		 * new window (prefix+c) creates a remote window, to be bound
-		 * to this local window when its %window-add arrives.
-		 */
-		if (!s->remote->mirroring) {
-			if (w->remote == s->remote &&
-			    w->remote_window != UINT_MAX) {
-				u_int	src = UINT_MAX;
-				int	horiz = 0;
-
-				/* Source pane to split on the remote. */
-				if (sc->wp0 != NULL)
-					src = sc->wp0->remote_pane;
-				/* Direction from the new pane's split node. */
-				if (sc->lc != NULL && sc->lc->parent != NULL &&
-				    sc->lc->parent->type == LAYOUT_LEFTRIGHT)
-					horiz = 1;
-
-				remote_split_window(s->remote, w->remote_window,
-				    src, horiz);
-			} else {
-				w->remote = s->remote;
-				w->remote_window = UINT_MAX;
-				remote_create_window(s->remote,
-				    s->remote_session, w->id);
-			}
-		}
-
 		goto complete;
 	}
 
