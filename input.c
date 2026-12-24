@@ -1140,6 +1140,13 @@ input_get(struct input_ctx *ictx, u_int validx, int minval, int defval)
 static void
 input_send_reply(struct input_ctx *ictx, const char *reply)
 {
+	/*
+	 * The remote tmux has already answered queries from a proxied
+	 * application. A reply here would only reach the local placeholder.
+	 */
+	if (ictx->wp != NULL && (ictx->wp->flags & PANE_REMOTE))
+		return;
+
 	if (ictx->event != NULL) {
 		log_debug("%s: %s", __func__, reply);
 		bufferevent_write(ictx->event, reply, strlen(reply));

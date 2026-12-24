@@ -1068,6 +1068,15 @@ window_pane_read_callback(__unused struct bufferevent *bufev, void *data)
 	size_t				 new_size;
 	struct client			*c;
 
+	/*
+	 * A proxy pane's content comes only from the remote. Anything read
+	 * from the placeholder's pty is echo, so never let it on screen.
+	 */
+	if (wp->flags & PANE_REMOTE) {
+		evbuffer_drain(evb, size);
+		return;
+	}
+
 	if (wp->pipe_fd != -1) {
 		new_data = window_pane_get_new_data(wp, wpo, &new_size);
 		if (new_size > 0) {
