@@ -88,7 +88,7 @@ os._exit(p.wait())
     lc=lambda s,n=5: '\n'.join('    '+x for x in s.L('capture-pane','-p','-t','=h/0:').split('\n')[:n])
     rc=lambda s,n=5: '\n'.join('    '+x for x in s.R('capture-pane','-p','-t','=0:').split('\n')[:n])
 
-CASES = 'query keys paste seed names refresh sync split many drop flap onedrop gone auth remove empty syncpanes'.split()
+CASES = 'query keys paste seed names refresh sync split many drop flap onedrop gone auth remove kill empty syncpanes'.split()
 
 if len(sys.argv) == 1:
     # each case has its own servers so they can run together
@@ -198,6 +198,16 @@ try:
     if k=='remove':
         e.rnew('cat'); e.R('split-window','-t','0:','cat'); e.R('new-window','-t','0:','cat'); e.up(); e.attach('=h/0'); e.L('rename-session','-t','=h/0','mine'); e.L('link-window','-s','=mine:0','-t','=base:9'); e.L('remote-refresh','h',';','remote-remove','h'); e.wait(1)
         ck('renamed session removed',LS()==['base'],LS()); ck('linked window removed',len(e.L('list-windows','-t','base').split('\n'))==1,e.L('list-windows','-t','base')); ck('remote untouched',len(e.R('list-panes','-a').split('\n'))==3); e.L('remote-add','h'); ck('can mount again',until(lambda:'h/0' in LS()),LS()); ck('bad target refused','bad ssh target' in e.L('remote-add','z','--','-oProxyCommand=x'),e.L('remote-add','z','--','-oProxyCommand=x'))
+    if k=='kill':
+        e.rnew('cat')
+        for i in range(3): e.R('split-window','-t','0:','cat')
+        e.R('new-window','-t','0:','-n','two','cat'); e.R('new-window','-t','0:','-n','three','cat'); e.up(); e.attach('=h/0'); np=lambda:len(e.R('list-panes','-t','=0:0').split('\n'))
+        p=e.R('display','-p','-t','=0:0.1','#{pane_id}'); e.L('kill-pane','-t','=h/0:0.1'); ck('kill-pane kills the right remote pane',until(lambda:np()==3) and p not in e.R('list-panes','-t','=0:0','-F','#{pane_id}').split('\n')); ck('and closes here',until(lambda:same('0')))
+        e.L('kill-pane','-a','-t','=h/0:0.0'); ck('kill-pane -a',until(lambda:np()==1 and same('0')))
+        e.L('kill-pane','-t','=h/0:two'); ck('killing the only pane closes the window',until(lambda:'two' not in rw() and 'two' not in lw()),(rw(),lw()))
+        e.L('kill-window','-t','=h/0:three'); e.wait(.7); ck('kill-window leaves the remote alone','three' in rw(),rw()); ck('but closes here','three' not in lw(),lw())
+        e.L('new-window','-t','=base:'); e.L('kill-pane','-t','=base:1'); ck('local panes unaffected',len(e.L('list-windows','-t','=base').split('\n'))==1)
+        os.rename(e.d+'/bin/ssh',e.d+'/bin/x'); e.drop(); until(lambda:'reconnecting' in e.L('remote-list')); ck('refused offline','not connected' in e.L('kill-pane','-t','=h/0:0')); ck('pane kept','h/0' in LS())
     if k=='empty':
         e.L('new-session','-d','-s','base'); e.L('remote-add','h','host','it\'s'); ck('named session created on an empty remote',until(lambda:"h/it's" in LS()),LS()); e.wait(1); ck('only that one',e.R('ls','-F','#S')=="it's",e.R('ls'))
     if k=='syncpanes':

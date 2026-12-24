@@ -21,6 +21,7 @@
 #include <stdlib.h>
 
 #include "tmux.h"
+#include "remote.h"
 
 /*
  * Kill pane.
@@ -48,12 +49,21 @@ cmd_kill_pane_exec(struct cmd *self, struct cmdq_item *item)
 	struct cmd_find_state	*target = cmdq_get_target(item);
 	struct winlink		*wl = target->wl;
 	struct window_pane	*loopwp, *tmpwp, *wp = target->wp;
+	char			*cause;
 
 	if (args_has(args, 'a')) {
 		server_unzoom_window(wl->window);
 		TAILQ_FOREACH_SAFE(loopwp, &wl->window->panes, entry, tmpwp) {
 			if (loopwp == wp)
 				continue;
+			switch (remote_kill_pane(loopwp, &cause)) {
+			case -1:
+				cmdq_error(item, "%s", cause);
+				free(cause);
+				return (CMD_RETURN_ERROR);
+			case 1:
+				continue;
+			}
 			server_client_remove_pane(loopwp);
 			layout_close_pane(loopwp);
 			window_remove_pane(wl->window, loopwp);
@@ -62,6 +72,14 @@ cmd_kill_pane_exec(struct cmd *self, struct cmdq_item *item)
 		return (CMD_RETURN_NORMAL);
 	}
 
+	switch (remote_kill_pane(wp, &cause)) {
+	case -1:
+		cmdq_error(item, "%s", cause);
+		free(cause);
+		return (CMD_RETURN_ERROR);
+	case 1:
+		return (CMD_RETURN_NORMAL);
+	}
 	server_kill_pane(wp);
 	return (CMD_RETURN_NORMAL);
 }

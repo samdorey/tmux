@@ -96,9 +96,11 @@ In daily use; see [Releases](https://github.com/samdorey/tmux/releases) for
 versions and changes. Built on tmux `next-3.7`; tested against remotes running
 tmux `3.5a` and `3.8a`.
 
-Known rough edges: killing a pane or window locally (`prefix + x`, `prefix + &`)
-only removes the local copy, which returns at the next sync — exit the program
-to close it for good. Resizing a pane by hand is not sent to the remote. Pane
+Killing a pane (`prefix + x`) kills it on the remote too. Killing a window
+(`prefix + &`) or session only removes the local copy: the remote keeps running
+and it returns at the next sync.
+
+Known rough edges: resizing a pane by hand is not sent to the remote. Pane
 titles show the local host.
 
 ---

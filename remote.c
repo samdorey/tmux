@@ -1741,6 +1741,31 @@ remote_spawn_pane(struct spawn_context *sc, struct window_pane *wp,
 }
 
 /*
+ * The user is killing a pane, so kill it on the remote. It is then closed here
+ * when the remote says it has gone. Returns 1 if this has been done, 0 if the
+ * pane should be killed locally or -1 on error.
+ *
+ * This is only for kill-pane: killing a window or session leaves the remote
+ * alone.
+ */
+int
+remote_kill_pane(struct window_pane *wp, char **cause)
+{
+	struct remote_conn	*rc;
+
+	if (wp->remote == NULL || wp->remote_pane == UINT_MAX)
+		return (0);
+	if ((rc = remote_primary(wp->remote)) == NULL) {
+		xasprintf(cause, "%s is not connected", wp->remote->name);
+		return (-1);
+	}
+	remote_send(rc, REPLY_IGNORE, 0, "kill-pane -t %%%u", wp->remote_pane);
+
+	/* If moved out of its window, layout changes won't remove it. */
+	return (wp->window->remote == wp->remote);
+}
+
+/*
  * A local window is changing size. Tell the remote, which will send the new
  * layout. If there is no connection now, it is sent when there is.
  */
