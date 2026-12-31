@@ -74,6 +74,7 @@ remote_free_tree(struct remote_sessions *tree)
 			TAILQ_REMOVE(&rs->windows, rw, entry);
 			free(rw->name);
 			free(rw->layout);
+			free(rw->visible);
 			free(rw);
 		}
 		TAILQ_REMOVE(tree, rs, entry);
@@ -551,7 +552,8 @@ remote_refresh(struct remote_host *rh)
 	remote_send(rc, REPLY_SESSIONS, 0,
 	    "list-sessions -F '#{session_id}:#{session_name}'");
 	remote_send(rc, REPLY_WINDOWS, 0, "list-windows -a -F '#{session_id}:"
-	    "#{window_id}:#{window_active}:#{window_layout}:#{window_name}'");
+	    "#{window_id}:#{window_active}:#{window_layout}:"
+	    "#{window_visible_layout}:#{window_name}'");
 }
 
 static void
@@ -872,18 +874,19 @@ remote_parse_session(struct remote_host *rh, const char *line)
 	TAILQ_INSERT_TAIL(&rh->sessions, rs, entry);
 }
 
-/* Parse: $session:@window:active:layout:name */
+/* Parse: $session:@window:active:layout:visible:name */
 static void
 remote_parse_window(struct remote_host *rh, const char *line)
 {
 	struct remote_session	*rs;
 	struct remote_window	*rw;
-	const char		*name;
+	const char		*name, *visible;
 	u_int			 sid, wid;
 	int			 active, n = 0;
 
 	if (sscanf(line, "$%u:@%u:%d:%n", &sid, &wid, &active, &n) != 3 ||
-	    n == 0 || (name = strchr(line + n, ':')) == NULL)
+	    n == 0 || (visible = strchr(line + n, ':')) == NULL ||
+	    (name = strchr(visible + 1, ':')) == NULL)
 		return;
 	TAILQ_FOREACH(rs, &rh->sessions, entry) {
 		if (rs->id == sid)
@@ -895,7 +898,8 @@ remote_parse_window(struct remote_host *rh, const char *line)
 	rw = xcalloc(1, sizeof *rw);
 	rw->id = wid;
 	rw->active = active;
-	rw->layout = xstrndup(line + n, name - (line + n));
+	rw->layout = xstrndup(line + n, visible - (line + n));
+	rw->visible = xstrndup(visible + 1, name - (visible + 1));
 	rw->name = xstrdup(name + 1);
 	TAILQ_INSERT_TAIL(&rs->windows, rw, entry);
 }
@@ -1062,6 +1066,143 @@ remote_apply_layout(struct remote_host *rh, struct window *w,
 	remote_seed_panes(rh, UINT_MAX);
 }
 
+/*
+ * The remote id of the pane which is zoomed here, or UINT_MAX if none.
+ * UINT_MAX - 1 is a pane which doesn't have an id yet.
+ */
+static u_int
+remote_local_zoom(struct window *w)
+{
+	struct window_pane	*wp;
+
+	if ((~w->flags & WINDOW_ZOOMED) || w->layout_root == NULL)
+		return (UINT_MAX);
+	wp = w->layout_root->wp;
+	if (wp == NULL || wp->remote != w->remote ||
+	    wp->remote_pane == UINT_MAX)
+		return (UINT_MAX - 1);
+	return (wp->remote_pane);
+}
+
+/* Is the remote yet to reply to a zoom? */
+static int
+remote_zoom_pending(struct window *w)
+{
+	struct remote_conn	*rc;
+	struct remote_cmd	*rcmd;
+
+	TAILQ_FOREACH(rc, &w->remote->conns, entry) {
+		TAILQ_FOREACH(rcmd, &rc->cmds, entry) {
+			if (rcmd->type == REPLY_ZOOM && rcmd->id == w->id)
+				return (1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * Tell the remote if the zoomed pane has changed here, so that programs know
+ * their real size. "resize-pane" with no size only unzooms, so with it these
+ * do the right thing whatever the remote's state.
+ */
+static enum cmd_retval
+remote_zoom_cb(__unused struct cmdq_item *item, void *data)
+{
+	struct window		*w;
+	struct window_pane	*wp;
+	struct remote_conn	*rc;
+	u_int			 id = *(u_int *)data, zoom;
+
+	free(data);
+	if ((w = window_find_by_id(id)) == NULL || w->remote == NULL ||
+	    w->remote_window == UINT_MAX)
+		return (CMD_RETURN_NORMAL);
+	zoom = remote_local_zoom(w);
+	if (zoom == w->remote_zoom || zoom == UINT_MAX - 1)
+		return (CMD_RETURN_NORMAL);
+
+	TAILQ_FOREACH(wp, &w->panes, entry) {
+		if (wp->remote == w->remote && wp->remote_pane != UINT_MAX &&
+		    (zoom == UINT_MAX || wp->remote_pane == zoom))
+			break;
+	}
+	if (wp == NULL || (rc = remote_pane_conn(wp)) == NULL)
+		return (CMD_RETURN_NORMAL); /* sent when reconnected */
+
+	if (zoom == UINT_MAX) {
+		remote_send(rc, REPLY_ZOOM, w->id, "resize-pane -t %%%u",
+		    wp->remote_pane);
+	} else {
+		remote_send(rc, REPLY_IGNORE, 0, "resize-pane -t %%%u", zoom);
+		remote_send(rc, REPLY_ZOOM, w->id, "resize-pane -Z -t %%%u",
+		    zoom);
+	}
+	w->remote_zoom = zoom;
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * A window has been zoomed or unzoomed. Many commands do both, so wait until
+ * the current one has finished to see if there is really a change.
+ */
+void
+remote_zoom_changed(struct window *w)
+{
+	u_int	*id;
+
+	id = xmalloc(sizeof *id);
+	*id = w->id;
+	cmdq_append(NULL, cmdq_get_callback(remote_zoom_cb, id));
+}
+
+/*
+ * Apply a remote layout and zoom. The remote's zoom is used unless it has been
+ * changed here and the remote doesn't know yet.
+ */
+static void
+remote_apply_window(struct remote_host *rh, struct window *w,
+    const char *layout, const char *visible, struct cmdq_item *item)
+{
+	struct window_pane	*wp;
+	u_int			 ids[256], id, zoom, want, local;
+
+	zoom = UINT_MAX;
+	if (remote_layout_panes(visible, ids, nitems(ids)) == 1) {
+		id = ids[0];
+		if (remote_layout_panes(layout, ids, nitems(ids)) > 1)
+			zoom = id;
+	}
+
+	local = remote_local_zoom(w);
+	wp = (local == UINT_MAX) ? NULL : w->layout_root->wp;
+	if (remote_zoom_pending(w))
+		want = local;
+	else {
+		want = (local == w->remote_zoom) ? zoom : local;
+		w->remote_zoom = zoom;
+	}
+	id = (wp == NULL) ? UINT_MAX : wp->id;
+
+	remote_apply_layout(rh, w, layout, item);
+
+	/* The pane may have been closed by the new layout. */
+	if (want == UINT_MAX)
+		wp = NULL;
+	else if (want == local)
+		wp = window_pane_find_by_id(id);
+	else
+		wp = remote_find_pane(rh, want);
+	if (wp != NULL && wp->window != w)
+		wp = NULL;
+	if ((w->flags & WINDOW_ZOOMED) && w->layout_root->wp != wp)
+		server_unzoom_window(w);
+	if (wp != NULL && (~w->flags & WINDOW_ZOOMED)) {
+		window_zoom(wp);
+		server_redraw_window(w);
+	}
+	remote_zoom_changed(w);
+}
+
 /* Create or update the local copy of a remote window. */
 static void
 remote_sync_window(struct remote_host *rh, struct session *s,
@@ -1115,7 +1256,7 @@ remote_sync_window(struct remote_host *rh, struct session *s,
 
 	if (strcmp(w->name, rw->name) != 0)
 		window_set_name(w, rw->name);
-	remote_apply_layout(rh, w, rw->layout, item);
+	remote_apply_window(rh, w, rw->layout, rw->visible, item);
 	server_status_window(w);
 }
 
@@ -1377,6 +1518,7 @@ remote_reply_split(struct remote_conn *rc, u_int id, int error)
 	}
 	wp->remote_pane = pid;
 	remote_seed_pane(wp);
+	remote_zoom_changed(wp->window);
 }
 
 /* Handle the reply to one of our commands. */
@@ -1451,6 +1593,11 @@ remote_handle_reply(struct remote_conn *rc, int error)
 		wp = remote_find_pane(rh, rcmd->id);
 		if (!error && wp != NULL)
 			remote_replay(rc, wp);
+		break;
+	case REPLY_ZOOM:
+		/* A list of windows sent before this may be out of date. */
+		if (!rc->primary)
+			remote_schedule_refresh(rh, 50);
 		break;
 	}
 	free(rcmd);
@@ -1534,6 +1681,7 @@ remote_parse_output(struct remote_conn *rc, const char *line)
 struct remote_layout_data {
 	char	*name;
 	char	*layout;
+	char	*visible;
 	u_int	 window;
 };
 
@@ -1545,9 +1693,10 @@ remote_layout_cb(struct cmdq_item *item, void *data)
 	struct window			*w;
 
 	if (rh != NULL && (w = remote_find_window(rh, rl->window)) != NULL)
-		remote_apply_layout(rh, w, rl->layout, item);
+		remote_apply_window(rh, w, rl->layout, rl->visible, item);
 	free(rl->name);
 	free(rl->layout);
+	free(rl->visible);
 	free(rl);
 	return (CMD_RETURN_NORMAL);
 }
@@ -1611,6 +1760,10 @@ remote_parse_notification(struct remote_conn *rc, const char *line)
 		rl = xcalloc(1, sizeof *rl);
 		rl->name = xstrdup(rh->name);
 		rl->layout = xstrndup(cp, strcspn(cp, " "));
+		cp += strcspn(cp, " ");
+		if (*cp == ' ')
+			cp++;
+		rl->visible = xstrndup(cp, strcspn(cp, " "));
 		rl->window = id;
 		cmdq_append(NULL, cmdq_get_callback(remote_layout_cb, rl));
 	}

@@ -36,6 +36,7 @@ struct remote_window {
 	int				 active;
 	char				*name;
 	char				*layout;	/* #{window_layout} */
+	char				*visible;	/* layout if zoomed */
 	TAILQ_ENTRY(remote_window)	 entry;
 };
 TAILQ_HEAD(remote_windows, remote_window);
@@ -59,7 +60,8 @@ enum remote_reply {
 	REPLY_SPLIT,		/* id is the local pane */
 	REPLY_STATE,		/* id is the remote pane */
 	REPLY_SAVED,		/* id is the remote pane */
-	REPLY_CAPTURE		/* id is the remote pane */
+	REPLY_CAPTURE,		/* id is the remote pane */
+	REPLY_ZOOM		/* id is the local window */
 };
 
 /* A command awaiting its reply. Replies arrive in order. */
@@ -152,5 +154,6 @@ int			 remote_kill_pane(struct window_pane *, char **);
 int			 remote_kill_window(struct window *, char **);
 int			 remote_kill_session(struct session *, char **);
 void			 remote_window_resize(struct window *, u_int, u_int);
+void			 remote_zoom_changed(struct window *);
 
 #endif /* REMOTE_H */

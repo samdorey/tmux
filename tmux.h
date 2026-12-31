@@ -1409,6 +1409,7 @@ struct window {
 	u_int			 remote_window;		/* remote @id, or UINT_MAX */
 	u_int			 remote_session;	/* remote $id streaming it */
 	char			*remote_layout;		/* last layout applied */
+	u_int			 remote_zoom;		/* zoomed remote %id, or UINT_MAX */
 	u_int			 remote_sx;		/* size wanted on remote */
 	u_int			 remote_sy;
 

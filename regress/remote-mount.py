@@ -26,9 +26,20 @@ while os.read(0, 1024):
     pass
 """
 
+# a full-screen program which only draws when its size changes, like vim
+WINCH = r"""
+import os, signal, time
+def draw(*a):
+    x, y = os.get_terminal_size(1)
+    os.write(1, b'\x1b[?1049h\x1b[2J' + b''.join(b'\x1b[%d;1H%s' % (i + 1, ((b'%dx%d:' % (x, y)) * x)[:x]) for i in range(y)))
+signal.signal(signal.SIGWINCH, draw)
+draw()
+while True: time.sleep(1)
+"""
+
 class E:
     def __init__(s,tag,b,**env):
-        s.b=b; s.d=d=tempfile.mkdtemp(prefix="rm-",dir="/tmp"); os.makedirs(d+"/r"); os.makedirs(d+"/bin"); os.makedirs(d+"/pids"); os.symlink(REMOTE,d+"/r/tmux"); os.symlink(TEST,d+"/bin/tmux"); open(d+"/app.py","w").write(APP)
+        s.b=b; s.d=d=tempfile.mkdtemp(prefix="rm-",dir="/tmp"); os.makedirs(d+"/r"); os.makedirs(d+"/bin"); os.makedirs(d+"/pids"); os.symlink(REMOTE,d+"/r/tmux"); os.symlink(TEST,d+"/bin/tmux"); open(d+"/app.py","w").write(APP); open(d+"/winch.py","w").write(WINCH)
         open(d+"/bin/ssh","w").write(f"""#!{sys.executable}
 import sys,os,subprocess,threading
 a=sys.argv[1:]
@@ -88,7 +99,7 @@ os._exit(p.wait())
     lc=lambda s,n=5: '\n'.join('    '+x for x in s.L('capture-pane','-p','-t','=h/0:').split('\n')[:n])
     rc=lambda s,n=5: '\n'.join('    '+x for x in s.R('capture-pane','-p','-t','=0:').split('\n')[:n])
 
-CASES = 'query keys paste seed names refresh sync split many drop flap onedrop gone auth remove kill killall empty syncpanes'.split()
+CASES = 'query keys paste seed names refresh sync split many drop flap onedrop gone auth remove kill killall empty syncpanes zoom'.split()
 
 if len(sys.argv) == 1:
     # each case has its own servers so they can run together
@@ -226,6 +237,23 @@ try:
         e.L('new-session','-d','-s','base'); e.L('remote-add','h','host','it\'s'); ck('named session created on an empty remote',until(lambda:"h/it's" in LS()),LS()); e.wait(1); ck('only that one',e.R('ls','-F','#S')=="it's",e.R('ls'))
     if k=='syncpanes':
         e.rnew('cat'); e.R('split-window','-t','0:','cat'); e.up(); e.attach('=h/0'); e.L('set','-w','-t','=h/0:','synchronize-panes','on'); os.write(e.fd,b'both'); e.wait(1); ck('synchronize-panes',all('both' in rs(f'=0:.{i}') for i in (0,1)))
+    if k=='zoom':
+        prog=f'{sys.executable} {e.d}/winch.py'; e.rnew(prog); e.R('split-window','-h','-t','0:','cat'); e.R('select-pane','-t','=0:.0'); e.up(); e.attach('=h/0')
+        z='#{window_zoomed_flag} #{pane_width}x#{pane_height}'; lz=lambda i=0:e.L('display','-p','-t',f'=h/0:.{i}',z); rz=lambda i=0:e.R('display','-p','-t',f'=0:.{i}',z)
+        def both(want,i=0,txt=True): return until(lambda:lz(i)==rz(i) and lz(i).startswith(want) and (not txt or scr(f'=h/0:.{i}')==rs(f'=0:.{i}') and scr(f'=h/0:.{i}').startswith(lz(i)[2:]+':')))
+        info=lambda i=0:(lz(i),rz(i),scr(f'=h/0:.{i}')[:90],rs(f'=0:.{i}')[:90])
+        Z=lambda i=0:e.L('resize-pane','-Z','-t',f'=h/0:.{i}')
+        ck('split first',both('0 '),info()); Z(); ck('zoom reaches the program',both('1 120x39'),info()); e.wait(1); ck('and stays',both('1 120x39'),info()); Z(); ck('unzoom',both('0 ') and same(),info())
+        for n in range(5): Z()
+        e.wait(1); ck('fast toggling ends zoomed',both('1 120x39'),info())
+        e.L('resize-window','-t','=h/0:','-x','100','-y','30'); ck('resize while zoomed',both('1 100x30'),info()); e.L('set','-uw','-t','=h/0:','window-size'); e.L('resize-window','-A','-t','=h/0:'); ck('and back',both('1 120x39'),info())
+        e.L('select-pane','-Z','-t','=h/0:.1'); ck('zoom moves to another pane',both('1 120x39',1,False),info(1)); e.L('select-pane','-t','=h/0:.0'); ck('selecting a pane unzooms',both('0 ') and same(),info())
+        e.R('resize-pane','-Z','-t','=0:.0'); ck('zoomed on the remote',both('1 120x39'),info()); e.R('resize-pane','-Z','-t','=0:.0'); ck('unzoomed on the remote',both('0 ') and same(),info())
+        Z(); both('1 '); e.L('split-window','-v','-t','=h/0:.0'); ck('split unzooms',both('0 ') and until(same) and len(e.R('list-panes','-t','=0:').split('\n'))==3,info()); e.L('kill-pane','-t','=h/0:.1'); until(same)
+        e.L('split-window','-Z','-v','-t','=h/0:.0'); ck('split -Z',both('1 120x39',1,False),info(1)); e.wait(1); ck('split -Z stays',both('1 120x39',1,False),info(1)); e.L('kill-pane','-t','=h/0:.1'); ck('kill unzooms',both('0 ') and until(same),info())
+        os.rename(e.d+'/bin/ssh',e.d+'/bin/x'); e.drop(); until(lambda:'reconnecting' in e.L('remote-list')); Z(); e.wait(.5); os.rename(e.d+'/bin/x',e.d+'/bin/ssh'); until(lambda:'ready' in e.L('remote-list'),14); ck('zoomed while offline',both('1 120x39'),info())
+        e.drop(); e.wait(.3); until(lambda:'ready' in e.L('remote-list'),14); e.wait(1); ck('zoom survives a reconnect',both('1 120x39'),info())
+        e.L('remote-remove','h'); e.L('remote-add','h'); e.mounted(); ck('mounting a zoomed window',until(lambda:lz()[:1]==rz()[:1]=='1' and lz()==rz()),info())
 finally:
     ck('local server healthy','base' in LS(),LS()); e.down()
 sys.exit(len(fails) != 0)

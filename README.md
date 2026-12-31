@@ -96,6 +96,9 @@ In daily use; see [Releases](https://github.com/samdorey/tmux/releases) for
 versions and changes. Built on tmux `next-3.7`; tested against remotes running
 tmux `3.5a` and `3.8a`.
 
+Zoom is shared: zooming a pane (`prefix + z`) zooms it on the remote too, so
+programs like vim redraw at the full size, and zooming on the remote shows here.
+
 Kill means kill: killing a pane (`prefix + x`), window (`prefix + &`) or session
 kills it on the remote too, and is refused while disconnected. To stop viewing a
 host but leave it running, use `remote-remove`; killing the local tmux server

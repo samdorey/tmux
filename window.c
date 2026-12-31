@@ -305,6 +305,7 @@ window_create(u_int sx, u_int sy, u_int xpixel, u_int ypixel)
 	w = xcalloc(1, sizeof *w);
 	w->name = xstrdup("");
 	w->flags = 0;
+	w->remote_zoom = UINT_MAX;
 
 	TAILQ_INIT(&w->panes);
 	TAILQ_INIT(&w->last_panes);
@@ -690,6 +691,8 @@ window_zoom(struct window_pane *wp)
 	layout_init(w, wp);
 	w->flags |= WINDOW_ZOOMED;
 	notify_window("window-layout-changed", w);
+	if (w->remote != NULL)
+		remote_zoom_changed(w);
 
 	return (0);
 }
@@ -714,8 +717,11 @@ window_unzoom(struct window *w, int notify)
 	}
 	layout_fix_panes(w, NULL);
 
-	if (notify)
+	if (notify) {
 		notify_window("window-layout-changed", w);
+		if (w->remote != NULL)
+			remote_zoom_changed(w);
+	}
 
 	return (0);
 }
